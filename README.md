@@ -1,9 +1,10 @@
-# Parallax Wallpaper Multi-Monitor
+# Parallax Wallpaper Multi-Monitor + Effects
 
 Windhawk mod. Moves the wallpaper with the mouse, using where Windows places each monitor.
 
 - A wallpaper set to **Span** lines up across the monitors, cut the way Windows shows it.
 - With **One canvas**, every monitor moves by the same amount, so the edges stay lined up.
+- Optional mouse effect: **water**, **smoke** or **fire** under the pointer.
 
 Turn off the original Parallax Wallpaper mod first.
 
