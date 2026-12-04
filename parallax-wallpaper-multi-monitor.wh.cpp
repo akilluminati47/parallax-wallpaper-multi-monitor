@@ -2,7 +2,7 @@
 // @id              parallax-wallpaper-multi-monitor
 // @name            Parallax Wallpaper Multi-Monitor + Effects
 // @description     Mouse-reactive parallax wallpaper with water, smoke and fire effects under the pointer; knows where each monitor sits, so a spanned wallpaper lines up and every screen moves as one
-// @version         1.1
+// @version         1.2
 // @author          akilluminati47
 // @github          https://github.com/akilluminati47
 // @license         MIT
@@ -20,6 +20,8 @@ and can add a mouse effect: **water ripples**, **smoke** or **fire** that
 follow the pointer across every monitor as one surface. They settle and stop
 drawing when the mouse rests.
 
+![Water ripples, smoke and fire](https://raw.githubusercontent.com/akilluminati47/windhawk-mods/parallax-wallpaper-multi-monitor-assets/parallax-effects.gif)
+
 - A wallpaper set to **Span** is cut across the monitors the way Windows shows
   it, so it lines up at the edges.
 - With **One canvas**, the mouse anywhere on the desktop moves every monitor
@@ -31,9 +33,9 @@ drawing when the mouse rests.
 - **One canvas**: always.
 - **Separate**: each monitor on its own (see Independent monitors).
 
-One canvas uses the global motion settings on every monitor and turns
-perspective off. Per-monitor rules can still turn a monitor off or give it its
-own image.
+One canvas uses the global motion settings on every monitor, and perspective
+tilts the whole canvas as one panel, so the edges still line up. Per-monitor
+rules can still turn a monitor off or give it its own image.
 
 Turn off the original Parallax Wallpaper mod before using this one.
 
@@ -194,6 +196,7 @@ as they do there.
 #include <shellapi.h>
 #include <shobjidl.h>
 #include <windows.h>
+#include <windhawk_utils.h>
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -531,11 +534,8 @@ void StopLoader() {
 // ---------------------------------------------------------------------------
 
 // ==== mousefx begin ====
-// Mouse effects for wallpapers: water ripples, smoke and fire that follow the
-// pointer across every monitor as one surface. Shared by Lock Screen All
-// Monitors and Parallax Wallpaper Multi-Monitor: edit
-// _shared\mousefx\mousefx.inc, then run _shared\mousefx\sync.py, which copies
-// it into both mods.
+// Mouse effects for the wallpaper: water ripples, smoke and fire that follow
+// the pointer across every monitor as one surface.
 //
 // The simulation runs on the CPU on a coarse grid over the whole desktop
 // (fixed 60 steps a second, nothing at all once it has settled); each monitor
@@ -572,7 +572,7 @@ class Ptr {
 enum class Kind { None, Ripple, Smoke, Fire };
 
 inline Kind KindFromName(const std::wstring& name) {
-    if (name == L"ripple" || name == L"water")
+    if (name == L"ripple")
         return Kind::Ripple;
     if (name == L"smoke")
         return Kind::Smoke;
@@ -633,6 +633,7 @@ class Sim {
                         &r2_, &g2_, &b2_})
             zero(*v);
         active_ = false;
+        advanced_ = false;
         havePointer_ = false;
         acc_ = 0;
         time_ = 0;
@@ -641,11 +642,16 @@ class Sim {
     Kind kind() const { return kind_; }
     double cell() const { return cell_; }
     bool Active() const { return active_; }
+    // Whether the last Step ran a fixed step, so the picture changed (it
+    // steps at 60 Hz; frames can come faster).
+    bool Advanced() const { return advanced_; }
     const RECT& canvas() const { return canvas_; }
 
-    // Feeds the pointer (desktop px; valid false when it can't be read) and
-    // moves the effect on by dt seconds. True while anything shows.
+    // Feeds the pointer (desktop px; valid false when it can't be read or
+    // shouldn't stir) and moves the effect on by dt seconds. True while
+    // anything shows.
     bool Step(double px, double py, bool valid, double dt) {
+        advanced_ = false;
         if (kind_ == Kind::None)
             return false;
         dt = std::clamp(dt, 0.0, 0.25);
@@ -676,6 +682,7 @@ class Sim {
         }
         if (steps == 4)
             acc_ = 0;
+        advanced_ = steps > 0;
         return active_;
     }
 
@@ -1005,7 +1012,7 @@ class Sim {
     RECT canvas_{};
     double strength_ = 0.5, cell_ = 8, acc_ = 0, time_ = 0, hueOffset_ = 0.55;
     int w_ = 0, h_ = 0;
-    bool active_ = false, havePointer_ = false;
+    bool active_ = false, advanced_ = false, havePointer_ = false;
     double lastX_ = 0, lastY_ = 0, lastStir_ = 0;
     // Water: a_ (now) and b_ (before). Air: velocity u_, v_ (cells a
     // second), pressure p_, dye r_, g_, bl_ (fire: heat in r_).
@@ -1019,6 +1026,7 @@ class Layer {
         out_.Reset();
         mix_.Reset();
         displace_.Reset();
+        edge_.Reset();
         lightScale_.Reset();
         shiftScale_.Reset();
         lightBmp_.Reset();
@@ -1040,8 +1048,8 @@ class Layer {
                      D2D1::Matrix3x2F::Translation(-float(rect.left), -float(rect.top)));
     }
 
-    // The same with a patch sampled elsewhere (another process) and any
-    // placement: toTarget maps desktop px to the pixels drawn into.
+    // The same with a patch sampled beforehand and any placement: toTarget
+    // maps desktop px to the pixels drawn into.
     ID2D1Image* Apply(ID2D1DeviceContext* dc, ID2D1Image* base, const Patch& patch, Kind kind,
                       const D2D1_MATRIX_3X2_F& toTarget) {
         if (kind == Kind::None || patch.w <= 0 || patch.h <= 0 ||
@@ -1089,7 +1097,7 @@ class Layer {
         Set(lightScale_.get(), D2D1_2DAFFINETRANSFORM_PROP_TRANSFORM_MATRIX, place);
         if (shiftScale_) {
             Set(shiftScale_.get(), D2D1_2DAFFINETRANSFORM_PROP_TRANSFORM_MATRIX, place);
-            displace_->SetInput(0, base);
+            edge_->SetInput(0, base);
         } else {
             mix_->SetInput(0, base);
         }
@@ -1125,15 +1133,22 @@ class Layer {
         if (kind == Kind::Ripple) {
             hr = Scaler(dc, shiftScale_);
             if (SUCCEEDED(hr))
+                hr = dc->CreateEffect(CLSID_D2D1Border, edge_.put());
+            if (SUCCEEDED(hr))
                 hr = dc->CreateEffect(CLSID_D2D1DisplacementMap, displace_.put());
             if (FAILED(hr))
                 return hr;
+            // Ripples read up to 32 px away: past the picture's edge they
+            // see it mirrored, not transparent (black).
+            Set(edge_.get(), D2D1_BORDER_PROP_EDGE_MODE_X, D2D1_BORDER_EDGE_MODE_MIRROR);
+            Set(edge_.get(), D2D1_BORDER_PROP_EDGE_MODE_Y, D2D1_BORDER_EDGE_MODE_MIRROR);
             // 128 means still water; the extremes move a pixel this far.
             Set(displace_.get(), D2D1_DISPLACEMENTMAP_PROP_SCALE, 64.0f);
             Set(displace_.get(), D2D1_DISPLACEMENTMAP_PROP_X_CHANNEL_SELECT,
                 D2D1_CHANNEL_SELECTOR_R);
             Set(displace_.get(), D2D1_DISPLACEMENTMAP_PROP_Y_CHANNEL_SELECT,
                 D2D1_CHANNEL_SELECTOR_G);
+            displace_->SetInputEffect(0, edge_.get());
             displace_->SetInputEffect(1, shiftScale_.get());
             mix_->SetInputEffect(0, displace_.get());
         }
@@ -1147,7 +1162,7 @@ class Layer {
     Patch patch_;
     int bw_ = 0, bh_ = 0;
     Ptr<ID2D1Bitmap1> shiftBmp_, lightBmp_;
-    Ptr<ID2D1Effect> shiftScale_, lightScale_, displace_, mix_;
+    Ptr<ID2D1Effect> shiftScale_, lightScale_, edge_, displace_, mix_;
     Ptr<ID2D1Image> out_;
 };
 
@@ -1172,6 +1187,11 @@ struct Pane : Motion {
     // Span: this pane's cache is cut from the shared canvas at this offset.
     bool spanned = false;
     int canvasWidth = 0, canvasHeight = 0, canvasX = 0, canvasY = 0;
+    // Perspective: the cache also holds this much beyond the travel (one
+    // canvas tilts about its center, so a monitor reads past its own
+    // rectangle), and the tilt turns about this point of the monitor.
+    int padLeft = 0, padTop = 0, padRight = 0, padBottom = 0;
+    double projectionX = 0, projectionY = 0, projectionSize = 1;
     // GPU renderer: Direct2D into a composition swap chain, attached to the
     // window through DirectComposition.
     IDXGISwapChain1* swap = nullptr;
@@ -1184,9 +1204,10 @@ struct Pane : Motion {
     ID2D1Effect* colorEffect = nullptr;
     ID2D1Effect* whiteEffect = nullptr;
     ID2D1Image* output = nullptr;  // Image drawn each frame.
-    // Mouse effect: the picture placed on the monitor as an effect input,
-    // and the effect over it.
+    // Mouse effect: the picture placed on the monitor as an effect input
+    // (moved, or tilted and cut to the screen), and the effect over it.
     ID2D1Effect* placeEffect = nullptr;
+    ID2D1Effect* fxCropEffect = nullptr;
     fx::Layer fxLayer;
     bool fxWired = false;
     bool effectsDisabled = false;
@@ -1210,6 +1231,9 @@ struct Pane : Motion {
         if (placeEffect)
             placeEffect->Release();
         placeEffect = nullptr;
+        if (fxCropEffect)
+            fxCropEffect->Release();
+        fxCropEffect = nullptr;
         if (output)
             output->Release();
         if (whiteEffect)
@@ -1281,11 +1305,7 @@ Pane* FindPane(uint64_t serial) {
 // Settings.
 
 std::wstring StringSetting(const wchar_t* key) {
-    const wchar_t* value = Wh_GetStringSetting(key);
-    std::wstring result = value ? value : L"";
-    if (value)
-        Wh_FreeStringSetting(value);
-    return result;
+    return WindhawkUtils::StringSetting::make(key).get();
 }
 std::wstring NormalizePath(std::wstring path) {
     const wchar_t* blanks = L" \t\r\n";
@@ -1419,6 +1439,16 @@ bool UsesPerspective(const Options& options) {
 }
 bool UsesPerspective(const Pane& pane) {
     return UsesPerspective(pane.options);
+}
+// Where the monitor's view starts in its cache: past the perspective padding,
+// at the travel margin plus the current offset.
+double SourceX(const Pane& pane) {
+    return pane.padLeft +
+           (g_smoothRendering ? pane.options.x + pane.x : pane.cropX);
+}
+double SourceY(const Pane& pane) {
+    return pane.padTop +
+           (g_smoothRendering ? pane.options.y + pane.y : pane.cropY);
 }
 bool UsesHdr(const Pane& pane) {
     return g_smoothRendering && g_hdrColorManagement && pane.display.hdr;
@@ -1767,16 +1797,18 @@ void ProcessLoadResults() {
 struct TiltCoefficients {
     double a, b, c, d, p, q;
 };
-TiltCoefficients Tilt(const Pane& pane, double tiltX, double tiltY) {
+// size: the larger side of the surface that tilts (a monitor, or on one
+// canvas the bounding box of every monitor).
+TiltCoefficients Tilt(const Options& options, double size, double tiltX,
+                      double tiltY) {
     constexpr double radians = 3.14159265358979323846 / 180.0;
-    double ry = tiltX * pane.options.perspectiveX * radians;
-    double rx = -tiltY * pane.options.perspectiveY * radians;
+    double ry = tiltX * options.perspectiveX * radians;
+    double rx = -tiltY * options.perspectiveY * radians;
     // At 100% intensity the virtual camera sits one screen size away, which
     // makes the keystone of a few degrees of tilt clearly visible (about 7%
     // of the screen height at 4 degrees) instead of reading as extra
     // translation.
-    double inverseDistance = (pane.options.perspectiveDepth / 100.0) /
-                             std::max(pane.width, pane.height);
+    double inverseDistance = (options.perspectiveDepth / 100.0) / size;
     return {std::cos(ry),
             std::sin(rx) * std::sin(ry),
             0,
@@ -1784,47 +1816,56 @@ TiltCoefficients Tilt(const Pane& pane, double tiltX, double tiltY) {
             -std::sin(ry) * inverseDistance,
             std::sin(rx) * std::cos(ry) * inverseDistance};
 }
+// The point of the tilted plane (relative to its center) that lands on
+// (u, v) after the zoom, relative to the center too. False when none does.
+bool Unproject(const TiltCoefficients& t, double u, double v, double& sx,
+               double& sy) {
+    double aa = t.a - u * t.p, bb = t.b - u * t.q;
+    double cc = t.c - v * t.p, dd = t.d - v * t.q;
+    double determinant = aa * dd - bb * cc;
+    if (std::abs(determinant) < 1e-9)
+        return false;
+    sx = (u * dd - bb * v) / determinant;
+    sy = (aa * v - u * cc) / determinant;
+    return 1 + t.p * sx + t.q * sy > 0;
+}
 // Inverse-projects the viewport corners into the source crop. Positive
 // homogeneous W and a convex quadrilateral make corner containment sufficient
 // for the whole viewport. The travel margin is ignored, which keeps the test
 // valid for any translation. A one-pixel guard avoids sampling the border.
-bool CoversViewport(const Pane& pane, const TiltCoefficients& t, double zoom) {
-    double cx = pane.width * 0.5, cy = pane.height * 0.5;
+bool CoversViewport(double width, double height, const TiltCoefficients& t,
+                    double zoom) {
+    double cx = width * 0.5, cy = height * 0.5;
     double limitX = cx - std::min(1.0, cx * 0.01);
     double limitY = cy - std::min(1.0, cy * 0.01);
     for (int ix = -1; ix <= 1; ix += 2) {
         for (int iy = -1; iy <= 1; iy += 2) {
-            double u = ix * cx / zoom, v = iy * cy / zoom;
-            double aa = t.a - u * t.p, bb = t.b - u * t.q;
-            double cc = t.c - v * t.p, dd = t.d - v * t.q;
-            double determinant = aa * dd - bb * cc;
-            if (std::abs(determinant) < 1e-9)
-                return false;
-            double sx = (u * dd - bb * v) / determinant;
-            double sy = (aa * v - u * cc) / determinant;
-            if (1 + t.p * sx + t.q * sy <= 0 || std::abs(sx) > limitX ||
-                std::abs(sy) > limitY)
+            double sx, sy;
+            if (!Unproject(t, ix * cx / zoom, iy * cy / zoom, sx, sy) ||
+                std::abs(sx) > limitX || std::abs(sy) > limitY)
                 return false;
         }
     }
     return true;
 }
-// Constant zoom that covers the viewport over the whole tilt range, so the
-// image does not visibly zoom in and out while the tilt changes.
-double PerspectiveZoom(const Pane& pane) {
-    if (!UsesPerspective(pane) || !pane.options.perspectiveAutoZoom ||
-        pane.width <= 0 || pane.height <= 0)
+// Constant zoom that covers a width x height surface over the whole tilt
+// range, so the image does not visibly zoom in and out while the tilt
+// changes.
+double PerspectiveZoom(const Options& options, double width, double height) {
+    if (!UsesPerspective(options) || !options.perspectiveAutoZoom ||
+        width <= 0 || height <= 0)
         return 1;
+    double size = std::max(width, height);
     double zoom = 1;
     for (int i = -4; i <= 4; ++i) {
         for (int j = -4; j <= 4; ++j) {
-            TiltCoefficients t = Tilt(pane, i / 4.0, j / 4.0);
-            if (CoversViewport(pane, t, zoom))
+            TiltCoefficients t = Tilt(options, size, i / 4.0, j / 4.0);
+            if (CoversViewport(width, height, t, zoom))
                 continue;
             double low = zoom, high = 8;
             for (int k = 0; k < 24; ++k) {
                 double mid = (low + high) * 0.5;
-                if (CoversViewport(pane, t, mid))
+                if (CoversViewport(width, height, t, mid))
                     high = mid;
                 else
                     low = mid;
@@ -1834,12 +1875,59 @@ double PerspectiveZoom(const Pane& pane) {
     }
     return zoom;
 }
+// One canvas with a spanned image: the whole canvas tilts as one plane about
+// its center, so each monitor shows its part of it and the edges between
+// monitors stay lined up. A monitor away from the center then reads past its
+// own rectangle; this finds how far (over the whole tilt range) and grows
+// its cache by that. Other monitors tilt about their own centers and need
+// nothing extra.
+void PlacePerspective(Pane& pane, const RECT* canvas, double zoom) {
+    pane.padLeft = pane.padTop = pane.padRight = pane.padBottom = 0;
+    pane.projectionX = pane.width * 0.5;
+    pane.projectionY = pane.height * 0.5;
+    pane.projectionSize = std::max(pane.width, pane.height);
+    pane.perspectiveZoom = zoom;
+    if (!canvas || !UsesPerspective(pane))
+        return;
+    pane.projectionX = (canvas->left + canvas->right) * 0.5 - pane.display.rect.left;
+    pane.projectionY = (canvas->top + canvas->bottom) * 0.5 - pane.display.rect.top;
+    pane.projectionSize =
+        std::max(canvas->right - canvas->left, canvas->bottom - canvas->top);
+    double left = 0, top = 0, right = pane.width, bottom = pane.height;
+    for (int i = -4; i <= 4; ++i) {
+        for (int j = -4; j <= 4; ++j) {
+            TiltCoefficients t =
+                Tilt(pane.options, pane.projectionSize, i / 4.0, j / 4.0);
+            for (int corner = 0; corner < 4; ++corner) {
+                double x = corner & 1 ? pane.width : 0;
+                double y = corner & 2 ? pane.height : 0;
+                double sx, sy;
+                if (!Unproject(t, (x - pane.projectionX) / zoom,
+                               (y - pane.projectionY) / zoom, sx, sy))
+                    continue;
+                left = std::min(left, pane.projectionX + sx);
+                right = std::max(right, pane.projectionX + sx);
+                top = std::min(top, pane.projectionY + sy);
+                bottom = std::max(bottom, pane.projectionY + sy);
+            }
+        }
+    }
+    // Two pixels of guard for the cubic sampling.
+    pane.padLeft = int(std::ceil(-left)) + (left < 0 ? 2 : 0);
+    pane.padTop = int(std::ceil(-top)) + (top < 0 ? 2 : 0);
+    pane.padRight = int(std::ceil(right - pane.width)) + (right > pane.width ? 2 : 0);
+    pane.padBottom =
+        int(std::ceil(bottom - pane.height)) + (bottom > pane.height ? 2 : 0);
+}
 D2D1_MATRIX_4X4_F PerspectiveMatrix(const Pane& pane) {
-    TiltCoefficients t = Tilt(pane, pane.tiltX, pane.tiltY);
+    TiltCoefficients t =
+        Tilt(pane.options, pane.projectionSize, pane.tiltX, pane.tiltY);
     double zoom = pane.perspectiveZoom;
-    double cx = pane.width * 0.5, cy = pane.height * 0.5;
-    double sourceX = cx + pane.options.x + pane.x;
-    double sourceY = cy + pane.options.y + pane.y;
+    // The tilt's center on this monitor, and the source pixel that lands
+    // there (its cache starts the travel and any padding before it).
+    double cx = pane.projectionX, cy = pane.projectionY;
+    double sourceX = cx + SourceX(pane);
+    double sourceY = cy + SourceY(pane);
     D2D1_MATRIX_4X4_F m{};
     m._11 = float(zoom * t.a + cx * t.p);
     m._12 = float(zoom * t.c + cy * t.p);
@@ -2204,8 +2292,7 @@ bool Render(Pane& pane) {
         hr = SetProperty(pane.perspectiveEffect, kTransform3DMatrix,
                          PerspectiveMatrix(pane));
     } else {
-        double x = g_smoothRendering ? pane.options.x + pane.x : pane.cropX;
-        double y = g_smoothRendering ? pane.options.y + pane.y : pane.cropY;
+        double x = SourceX(pane), y = SourceY(pane);
         pane.context->SetTransform(D2D1::Matrix3x2F::Translation(
             static_cast<float>(-x), static_cast<float>(-y)));
     }
@@ -2242,8 +2329,19 @@ bool RenderWithEffect(Pane& pane) {
     ID2D1Image* placed = nullptr;  // Owned here.
     if (pane.perspectiveEffect) {
         hr = SetProperty(pane.perspectiveEffect, kTransform3DMatrix, PerspectiveMatrix(pane));
+        // The tilted picture's bounds box the quad, with transparent wedges
+        // around it. Cut to the screen, so ripples at an edge mirror what
+        // shows instead of reading black.
+        if (SUCCEEDED(hr) && !pane.fxCropEffect) {
+            hr = pane.context->CreateEffect(CLSID_D2D1Crop, &pane.fxCropEffect);
+            if (SUCCEEDED(hr))
+                pane.fxCropEffect->SetInputEffect(0, pane.perspectiveEffect);
+        }
         if (SUCCEEDED(hr))
-            pane.perspectiveEffect->GetOutput(&placed);
+            hr = SetProperty(pane.fxCropEffect, D2D1_CROP_PROP_RECT,
+                             D2D1::Vector4F(0, 0, float(pane.width), float(pane.height)));
+        if (SUCCEEDED(hr))
+            pane.fxCropEffect->GetOutput(&placed);
     } else {
         if (!pane.placeEffect) {
             hr = pane.context->CreateEffect(CLSID_D2D12DAffineTransform, &pane.placeEffect);
@@ -2254,8 +2352,7 @@ bool RenderWithEffect(Pane& pane) {
             }
         }
         if (SUCCEEDED(hr)) {
-            double x = g_smoothRendering ? pane.options.x + pane.x : pane.cropX;
-            double y = g_smoothRendering ? pane.options.y + pane.y : pane.cropY;
+            double x = SourceX(pane), y = SourceY(pane);
             hr = SetProperty(pane.placeEffect, D2D1_2DAFFINETRANSFORM_PROP_TRANSFORM_MATRIX,
                              D2D1::Matrix3x2F::Translation(float(-x), float(-y)));
             pane.placeEffect->GetOutput(&placed);
@@ -2338,6 +2435,9 @@ void UpdatePause() {
             p->vx = p->vy = 0;
             p->tiltVx = p->tiltVy = 0;
         }
+        // Back from a pause: draw the effect as it is now.
+        if (!pause && p->paused && g_effect != fx::Kind::None)
+            p->dirty = true;
         p->paused = pause;
     }
 }
@@ -2443,32 +2543,48 @@ Activity Tick() {
     if (active)
         Normalized(g_canvas ? g_canvasRect : active->rect, cursor, nx, ny);
     bool moving = false, animatable = false, canvasChanged = false;
+    // With every monitor paused (fullscreen apps), nothing is drawn, so
+    // neither the effect nor the shared canvas moves.
+    bool live = false;
+    for (const auto& p : *g_panes)
+        if (p->pixels && p->window && !p->paused) {
+            live = true;
+            break;
+        }
     // The mouse effect: one surface over every monitor, stepped here and
     // drawn by each pane while it shows.
     if (g_effect != fx::Kind::None && !IsRectEmpty(&g_canvasRect)) {
         g_fx.Configure(g_effect, g_canvasRect, g_effectStrength);
-        bool was = g_fx.Active();
-        bool now = g_fx.Step(cursor.x, cursor.y, haveCursor, elapsed / 1000.0);
-        if (was || now)
-            for (auto& p : *g_panes)
-                if (p->pixels && p->window && !p->paused)
-                    p->dirty = true;
-        moving = moving || now;
-    }
-    if (g_canvas && haveCursor) {
-        bool live = false;
-        for (const auto& p : *g_panes)
-            if (p->pixels && p->window && !p->paused) {
-                live = true;
-                break;
-            }
         if (live) {
+            // A pointer over a paused monitor doesn't stir it.
+            bool pointerLive = haveCursor;
             if (active)
-                AcceptInput(g_canvasMotion, g_canvasOptions, nx, ny);
-            canvasChanged = Advance(g_canvasMotion, g_canvasOptions, elapsed);
-            moving = moving || canvasChanged ||
-                     StillMoving(g_canvasMotion, g_canvasOptions);
+                for (const auto& p : *g_panes)
+                    if (p->paused && p->display.name == active->name) {
+                        pointerLive = false;
+                        break;
+                    }
+            bool was = g_fx.Active();
+            bool effectActive =
+                g_fx.Step(cursor.x, cursor.y, pointerLive, elapsed / 1000.0);
+            // Redraw when it moved on (60 steps a second) or just settled.
+            if (g_fx.Advanced() || (was && !effectActive))
+                for (auto& p : *g_panes)
+                    if (p->pixels && p->window && !p->paused)
+                        p->dirty = true;
+            moving = moving || effectActive;
+        } else {
+            // Paused: drop the pointer, so its next move doesn't stir a line
+            // from where it was.
+            g_fx.Step(0, 0, false, 0);
         }
+    }
+    if (g_canvas && haveCursor && live) {
+        if (active)
+            AcceptInput(g_canvasMotion, g_canvasOptions, nx, ny);
+        canvasChanged = Advance(g_canvasMotion, g_canvasOptions, elapsed);
+        moving = moving || canvasChanged ||
+                 StillMoving(g_canvasMotion, g_canvasOptions);
     }
     for (auto& p : *g_panes) {
         if (!p->pixels || !p->window)
@@ -2481,6 +2597,8 @@ Activity Tick() {
                 const Motion& c = g_canvasMotion;
                 bool behind = p->submittedX != c.submittedX ||
                               p->submittedY != c.submittedY ||
+                              p->submittedTiltX != c.submittedTiltX ||
+                              p->submittedTiltY != c.submittedTiltY ||
                               p->cropX != c.cropX || p->cropY != c.cropY;
                 static_cast<Motion&>(*p) = c;
                 if (canvasChanged || behind)
@@ -2602,10 +2720,9 @@ void Rebuild(const std::vector<Display>& layout,
         else
             UnionRect(&g_canvasRect, &g_canvasRect, &layout[i].rect);
     }
-    // One canvas moves as one surface: one set of motion values, no
-    // perspective (each monitor would tilt around its own center).
+    // One canvas moves as one surface: one set of motion values, and the
+    // perspective tilts the whole canvas about its center.
     g_canvasOptions = g_defaults;
-    g_canvasOptions.perspective = false;
     g_canvasMotion = Motion{};
     g_canvasMotion.cropX = g_canvasOptions.x;
     g_canvasMotion.cropY = g_canvasOptions.y;
@@ -2663,6 +2780,12 @@ void Rebuild(const std::vector<Display>& layout,
             g_canvasRect.right - g_canvasRect.left + 2 * marginX;
         const int canvasHeight =
             g_canvasRect.bottom - g_canvasRect.top + 2 * marginY;
+        // One canvas tilts as one surface, with one zoom that covers it all.
+        const double canvasZoom =
+            g_canvas ? PerspectiveZoom(g_canvasOptions,
+                                       g_canvasRect.right - g_canvasRect.left,
+                                       g_canvasRect.bottom - g_canvasRect.top)
+                     : 1;
         for (auto& [display, options] : planned) {
             if (WaitForSingleObject(g_stop, 0) != WAIT_TIMEOUT)
                 break;
@@ -2674,20 +2797,38 @@ void Rebuild(const std::vector<Display>& layout,
             p->height = d.rect.bottom - d.rect.top;
             if (p->width <= 0 || p->height <= 0)
                 continue;
-            p->cacheWidth = p->width + 2 * options.x;
-            p->cacheHeight = p->height + 2 * options.y;
+            p->spanned = g_span && options.image.empty();
+            // A monitor with its own picture has no shared image to line up
+            // with: it tilts about its own center (with the shared tilt).
+            const bool shared = g_canvas && p->spanned;
+            PlacePerspective(*p, shared ? &g_canvasRect : nullptr,
+                             shared ? canvasZoom
+                                    : PerspectiveZoom(options, p->width, p->height));
+            int atX = d.rect.left - g_canvasRect.left + marginX - options.x;
+            int atY = d.rect.top - g_canvasRect.top + marginY - options.y;
+            if (p->spanned) {
+                // No padding past the spanned image: auto zoom keeps the
+                // view inside it.
+                p->padLeft = std::min(p->padLeft, std::max(0, atX));
+                p->padTop = std::min(p->padTop, std::max(0, atY));
+                p->padRight = std::min(
+                    p->padRight, std::max(0, canvasWidth - atX - p->width - 2 * options.x));
+                p->padBottom = std::min(
+                    p->padBottom,
+                    std::max(0, canvasHeight - atY - p->height - 2 * options.y));
+            }
+            p->cacheWidth = p->padLeft + p->width + 2 * options.x + p->padRight;
+            p->cacheHeight = p->padTop + p->height + 2 * options.y + p->padBottom;
             p->cropX = options.x;
             p->cropY = options.y;
-            p->spanned = g_span && options.image.empty();
             if (p->spanned) {
-                // Where this pane's cache (monitor plus its travel) starts
-                // on the canvas.
+                // Where this pane's cache (monitor, its travel and any
+                // perspective padding) starts on the canvas.
                 p->canvasWidth = canvasWidth;
                 p->canvasHeight = canvasHeight;
-                p->canvasX = d.rect.left - g_canvasRect.left + marginX - options.x;
-                p->canvasY = d.rect.top - g_canvasRect.top + marginY - options.y;
+                p->canvasX = atX - p->padLeft;
+                p->canvasY = atY - p->padTop;
             }
-            p->perspectiveZoom = PerspectiveZoom(*p);
             // The pane is a child of Explorer's wallpaper host, created by
             // this process. It has no redirection surface: content comes only
             // from DirectComposition. WS_EX_NOPARENTNOTIFY avoids synchronous
@@ -2964,12 +3105,6 @@ void WhTool_ModUninit() {
 
 bool g_isToolModProcessLauncher;
 HANDLE g_toolModProcessMutex;
-// Windhawk doesn't always call Wh_ModAfterInit when a mod is turned on from
-// outside its app (the installer): a short timer starts the process too. A
-// second start is harmless (the tool process's mutex sends it away).
-volatile LONG g_toolLaunched;
-HANDLE g_launchStop, g_launchThread;
-void LaunchToolProcess();
 
 void WINAPI EntryPoint_Hook() {
     Wh_Log(L">");
@@ -3052,32 +3187,11 @@ BOOL Wh_ModInit() {
     }
 
     g_isToolModProcessLauncher = true;
-    g_launchStop = CreateEvent(nullptr, TRUE, FALSE, nullptr);
-    if (g_launchStop) {
-        g_launchThread = CreateThread(
-            nullptr, 0,
-            [](void*) WINAPI -> DWORD {
-                if (WaitForSingleObject(g_launchStop, 3000) == WAIT_TIMEOUT &&
-                    !g_toolLaunched) {
-                    Wh_Log(L"No Wh_ModAfterInit; starting the tool process from the timer");
-                    LaunchToolProcess();
-                }
-                return 0;
-            },
-            nullptr, 0, nullptr);
-    }
     return TRUE;
 }
 
 void Wh_ModAfterInit() {
     if (!g_isToolModProcessLauncher) {
-        return;
-    }
-    LaunchToolProcess();
-}
-
-void LaunchToolProcess() {
-    if (InterlockedExchange(&g_toolLaunched, 1)) {
         return;
     }
 
@@ -3147,16 +3261,6 @@ void Wh_ModSettingsChanged() {
 
 void Wh_ModUninit() {
     if (g_isToolModProcessLauncher) {
-        if (g_launchThread) {
-            SetEvent(g_launchStop);
-            WaitForSingleObject(g_launchThread, INFINITE);
-            CloseHandle(g_launchThread);
-            g_launchThread = nullptr;
-        }
-        if (g_launchStop) {
-            CloseHandle(g_launchStop);
-            g_launchStop = nullptr;
-        }
         return;
     }
 
