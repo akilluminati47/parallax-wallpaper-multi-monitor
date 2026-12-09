@@ -4,9 +4,12 @@ Windhawk mod. Moves the wallpaper with the mouse, using where Windows places eac
 
 ![Water ripples, smoke and fire](https://raw.githubusercontent.com/akilluminati47/windhawk-mods/parallax-wallpaper-multi-monitor-assets/parallax-effects.gif)
 
-- A wallpaper set to **Span** lines up across the monitors, cut the way Windows shows it.
+- **Wallpaper**: Windows' own (cut the way Span shows it, so it lines up at the edges), one media across all monitors, or one per monitor.
+- Media is an image or a video (mp4, m4v, mov, wmv, mkv, webm, avi): videos loop without a gap, with no sound, and pause under fullscreen apps and while the PC is locked.
 - With **One canvas**, every monitor moves by the same amount, and perspective tilts them as one panel, so the edges stay lined up.
-- Optional mouse effect: **water**, **smoke** or **fire** under the pointer.
+- Optional mouse effect: **water**, **smoke** or **fire** under the pointer, from low to very high detail, with your own smoke and fire colors.
+
+Per-monitor media and motion come with Display 1, 2 and 3 filled in: Display 1 is the main monitor, then the others from left to right. Text in brackets is a note for you, such as "Display 2 (HP M27h, HDMI 1)". The settings match Lock Screen All Monitors.
 
 Turn off the original Parallax Wallpaper mod first.
 
