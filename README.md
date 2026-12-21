@@ -12,7 +12,7 @@ Windhawk mod. Moves the wallpaper with the mouse, using where Windows places eac
 
 Per-monitor media and motion come with Display 1, 2 and 3 filled in: Display 1 is the main monitor, then the others from left to right. Text in brackets is a note for you, such as "Display 2 (HP M27h, HDMI 1)". The settings match Lock Screen All Monitors.
 
-Turn off the original Parallax Wallpaper mod first.
+Turn off the original Parallax Wallpaper mod first, and Live Video Wallpaper too: it draws behind this wallpaper, so its video would play hidden. For a video wallpaper that stays still, with sound and hotkeys, use Live Video Wallpaper instead of this mod.
 
 Install: paste `parallax-wallpaper-multi-monitor.wh.cpp` into Windhawk → Create a new mod → Compile.
 
